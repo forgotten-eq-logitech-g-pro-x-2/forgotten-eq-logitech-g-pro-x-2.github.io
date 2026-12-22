@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Read PRO X 2 EQ</title>
+<style>body{font:17px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;background:#14161a;color:#eceef1}
+button{font:inherit;font-weight:600;padding:12px 22px;border:0;border-radius:8px;background:#4cc2ff;color:#06121a;cursor:pointer}
+table{border-collapse:collapse;margin:8px 0 24px;width:100%}td,th{border:1px solid #3a3f47;padding:8px 12px;text-align:left}
+pre{background:#0b0c0e;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px}</style></head><body>
+<h1>Read the EQ stored in a PRO X 2 LIGHTSPEED</h1>
+<p>Read-only: this page never sends the "set EQ" command. Quit G HUB, turn the headset on, then click the button.</p>
+<button id="go">Read headset EQ</button><p id="status" role="status"></p><div id="out"></div>
+<details><summary>Raw data</summary><pre id="log"></pre></details>
+<script>
+const $=id=>document.getElementById(id), hex=a=>[...a].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+const SW=1, EQ=0x0636;
+function log(s){$('log').textContent+=s+'\n'}
+// One request, then wait for the matching reply. Frame: 51 | len | flags | payload
+function exchange(dev,payload,match){return new Promise((res,rej)=>{
+  const done=(f,v)=>{clearTimeout(t);dev.removeEventListener('inputreport',on);f(v)};
+  const on=e=>{if(e.reportId!==0x51)return;
+    const d=new Uint8Array(e.data.buffer,e.data.byteOffset,e.data.byteLength);
+    log('< '+hex(d)); if(d[0]<2)return;
+    const p=d.slice(2,1+d[0]); try{const r=match(p); if(r)done(res,r)}catch(x){done(rej,x)}};
+  const t=setTimeout(()=>done(rej,new Error('No reply. Is the headset switched on and connected to the dongle?')),4000);
+  dev.addEventListener('inputreport',on);
+  const f=new Uint8Array(63); f[0]=payload.length+1; f.set(payload,2); log('> '+hex(f.slice(0,payload.length+2)));
+  dev.sendReport(0x51,f).catch(x=>done(rej,x));
+})}
+const direct=(dev,feat,fn,params)=>exchange(dev,[feat,fn|SW,...params],p=>{
+  if(p[0]===0xff&&p[1]===feat)throw new Error('The dongle rejected the request.');
+  return p[0]===feat&&p[1]===(fn|SW)?p.slice(2):null});
+function bridged(dev,bridge,feat,fn,params){
+  if(fn!==0x00&&fn!==0x10)throw new Error('Blocked: only read commands are allowed.');
+  const m=[0,feat,fn|SW,...params];
+  return exchange(dev,[bridge,0x10|SW,0,m.length,...m],p=>{
+    if(p[0]===0xff&&p[1]===bridge)throw new Error('The dongle rejected the request. Is the headset switched on?');
+    if(p[0]!==bridge||p[1]!==0x10||p[4]!==0)return null;
+    if(p[5]===0xff&&p[6]===feat)throw new Error('The headset rejected this request.');
+    return p[5]===feat&&p[6]===(fn|SW)?p.slice(7):null})}
+function parse(r){const b=[];if(r.length<2)throw new Error('Reply too short.');
+  for(let i=0,o=2;i<r[1]&&o+4<=r.length;i++,o+=4)b.push({f:r[o]<<8|r[o+1],g:r[o+2]<<24>>24,q:r[o+3]});
+  if(!b.length)throw new Error('No bands returned.');return b}
+async function readAll(dev){
+  const br=(await direct(dev,0,0,[0,3]))[0]; if(!br)throw new Error('Headset link not found on the dongle.');
+  const ix=(await bridged(dev,br,0,0,[EQ>>8,EQ&255]))[0]; if(!ix)throw new Error('This headset reports no onboard EQ feature.');
+  const out=[];
+  for(const [slot,name] of [[0x80,'Saved in headset memory (slot 0x80)'],[0x00,'Active right now (slot 0x00)']]){
+    try{out.push({name,bands:parse(await bridged(dev,br,ix,0x10,[slot]))})}catch(e){out.push({name,error:e.message})}}
+  return out}
+function show(rs){$('out').replaceChildren(...rs.flatMap(r=>{
+  const h=document.createElement('h2');h.textContent=r.name;
+  if(r.error){const p=document.createElement('p');p.textContent='Could not read: '+r.error;return[h,p]}
+  const t=document.createElement('table');const row=(c,tag)=>{const tr=t.insertRow();c.forEach(x=>{const d=document.createElement(tag);d.textContent=x;tr.append(d)})};
+  row(['Frequency','Gain','Q (raw)'],'th');r.bands.forEach(b=>row([b.f+' Hz',(b.g>0?'+':'')+b.g+' dB',b.q],'td'));return[h,t]}))}
+$('go').onclick=async()=>{let dev;$('log').textContent='';$('out').replaceChildren();
+  try{if(!navigator.hid)throw new Error('This browser cannot talk to USB devices. Open the file in Edge or Chrome.');
+    const ds=await navigator.hid.requestDevice({filters:[{vendorId:0x046d,usagePage:0xffa0}]});
+    dev=ds.find(d=>d.collections.some(c=>c.usagePage===0xffa0)); if(!dev)throw new Error('No headset selected.');
+    if(!dev.opened)await dev.open(); $('status').textContent='Reading…';
+    const r=await readAll(dev); show(r); $('status').textContent=r.some(x=>x.bands)?'Done. Take a screenshot of this page now.':'The headset answered, but no EQ could be read.';
+  }catch(e){$('status').textContent='Failed: '+e.message}finally{if(dev&&dev.opened)await dev.close()}};
+</script></body></html>
