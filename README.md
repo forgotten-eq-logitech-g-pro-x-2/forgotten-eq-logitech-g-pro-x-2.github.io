@@ -1,0 +1,1 @@
+# forgotten-eq-logitech-g-pro-x-2.github.io
